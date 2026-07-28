@@ -667,6 +667,10 @@ async def api_websocket(request):
         - and more?
     '''
 
+    origin = request.headers.get('Origin')
+    if not origin or origin.casefold() != f'{request.scheme}://{request.host}'.casefold():
+        raise web.HTTPForbidden
+
     try:
         ses = await get_session(request)
         assert not ses.new
@@ -782,6 +786,23 @@ def extra_filters(app):
     return rv
 
 @web.middleware
+async def check_host(request, handler):
+    host = request.headers.get('Host', '').casefold()
+    port = settings.PORT_NUMBER
+    allowed = {'localhost', f'localhost:{port}', '127.0.0.1', f'127.0.0.1:{port}'}
+
+    if not (STATUS.force_local_mode or STATUS.setup_mode):
+        onion_addr = BP.get('onion_addr')
+        if onion_addr:
+            onion_addr = onion_addr.casefold()
+            allowed.update({onion_addr, f'{onion_addr}:80'})
+
+    if host not in allowed:
+        raise web.HTTPForbidden
+
+    return await handler(request)
+
+@web.middleware
 async def auth_everything(request, handler):
 
     # during setup, no login needed
@@ -840,7 +861,7 @@ def startup(setup_mode):
     sml =  session_middleware(NaClCookieStorage(todays_key, cookie_name='X'))
 
     # create app: order of middlewares matters
-    app = web.Application(middlewares=[sml, auth_everything])
+    app = web.Application(middlewares=[check_host, sml, auth_everything])
     app.add_routes(routes)
     app.router.add_static('/static', './static')
 
@@ -874,7 +895,8 @@ def startup(setup_mode):
         def log(self, request, response, time):
             self.logger.info(f'{response.status} <= {request.method} {request.path}')
 
-    return web._run_app(app, port=settings.PORT_NUMBER, print=None, access_log_class=AccessLogger)
+    return web._run_app(app, host='127.0.0.1', port=settings.PORT_NUMBER,
+                        print=None, access_log_class=AccessLogger)
 
 if __name__ == "__main__":
     from utils import setup_logging
