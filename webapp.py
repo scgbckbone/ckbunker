@@ -18,6 +18,7 @@ from binascii import b2a_hex, a2b_hex
 from status import STATUS
 from persist import settings, BP
 from hashlib import sha256
+from hmac import compare_digest
 from chain import broadcast_txn
 from version import VERSION
 try:
@@ -35,6 +36,7 @@ logging.getLogger(__name__).addHandler(logging.NullHandler())
 routes = web.RouteTableDef()
 
 web_sockets = weakref.WeakSet()
+setup_password = None
 
 class HTMLErrorMsg(ValueError):
     def __init__(self, html):
@@ -198,6 +200,7 @@ def accept_user_login(ses):
 
 @routes.post('/login')
 async def login_post(request):
+    global setup_password
 
     # they must have a current session already
     # - hope this is enough against CSRF
@@ -225,10 +228,17 @@ async def login_post(request):
             ok = False
 
         else:
-            expect = BP.get('master_pw', settings.MASTER_PW)        # XXX scrypt(pw)
+            if STATUS.setup_mode:
+                expect = setup_password
+            elif STATUS.sl_loaded:
+                expect = BP.get('master_pw', settings.MASTER_PW)    # XXX scrypt(pw)
+            else:
+                expect = None
+
             expect_code = ses.pop('captcha', None)
 
-            ok = (pw == expect) and (captcha == expect_code)
+            ok = (isinstance(pw, str) and isinstance(expect, str)
+                    and compare_digest(pw, expect) and (captcha == expect_code))
 
     if not ok:
         # fail; do nothing visible (but they will get new captcha)
@@ -237,6 +247,8 @@ async def login_post(request):
 
     # SUCCESS
     accept_user_login(ses)
+    if STATUS.setup_mode:
+        setup_password = None
 
     # try to put them back where they were before
     try:
@@ -793,7 +805,7 @@ async def check_host(request, handler):
 
     if not (STATUS.force_local_mode or STATUS.setup_mode):
         onion_addr = BP.get('onion_addr')
-        if onion_addr:
+        if isinstance(onion_addr, str):
             onion_addr = onion_addr.casefold()
             allowed.update({onion_addr, f'{onion_addr}:80'})
 
@@ -805,23 +817,17 @@ async def check_host(request, handler):
 @web.middleware
 async def auth_everything(request, handler):
 
-    # during setup, no login needed
-    if STATUS.force_local_mode or STATUS.setup_mode:
-        # bypass security completely
-        ses = await get_session(request)
-        if not ses:
-            ses = await new_session(request)
-            accept_user_login(ses)
-        return await handler(request)
-
     # whitelist of pages that do not need login
     # all other requests will need auth
     if handler in { login_page, login_post, captcha_image, kiddie_traps, expected_404s }:
         return await handler(request)
 
+    if not STATUS.setup_mode and not STATUS.sl_loaded:
+        return HTTPFound('/login')
+
     # verify auth
     ses = await get_session(request)
-    if ses:
+    if ses and ses.get('login_ok'):
         active = ses.get('active', 0)
         idle = time.time() - active
         if idle > settings.MAX_IDLE_TIME:
@@ -829,7 +835,9 @@ async def auth_everything(request, handler):
             logging.warn("Idle timeout")
             ses.invalidate()
             ses = None
-            
+    else:
+        ses = None
+
     if not ses:
         # no cookie/stale cookie, so send them to logout/in page
         u = URL("/login")
@@ -853,6 +861,12 @@ async def auth_everything(request, handler):
 
 def startup(setup_mode):
     # Entry point. Return an awaitable to be run.
+    global setup_password
+
+    setup_password = None
+    if setup_mode:
+        setup_password = b32encode(os.urandom(15)).decode('ascii')
+        logging.warning(f"One-time setup password: {setup_password}")
 
     # encrypted cookies for session logic
     from aiohttp_session.nacl_storage import NaClCookieStorage

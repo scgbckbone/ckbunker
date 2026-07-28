@@ -101,6 +101,7 @@ class Connection(metaclass=Singleton):
             self.dev = None
 
         STATUS.connected = False
+        STATUS.sl_loaded = False
         STATUS.xfp = None
         STATUS.serial_number = None
         STATUS.is_testnet = False

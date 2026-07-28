@@ -30,7 +30,7 @@ class SystemStatus(WatchableMixin, ObjectStruct):
         # storage locker has been read ok.
         self.sl_loaded = False
 
-        # user doesn't want Tor regardless of other settings (also disables login process)
+        # user doesn't want Tor regardless of other settings
         self.force_local_mode = False
 
         # we are in setup mode
